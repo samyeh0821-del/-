@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YKK 發票明細 OCR 轉 Excel</title>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #6b7280;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --border: #e5e7eb;
+      --accent: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    .container { max-width: 1280px; margin: 0 auto; }
+    h1 { font-size: 20px; margin: 0 0 6px; }
+    .sub { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      background: var(--card);
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    button, .btn-label {
+      border: 0;
+      border-radius: 8px;
+      padding: 9px 13px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--primary);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button:hover, .btn-label:hover { background: var(--primary-hover); }
+    button.secondary { background: #374151; }
+    button.secondary:hover { background: #1f2937; }
+    button.ghost { background: #eef2ff; color: #1e40af; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    input[type="file"] { display: none; }
+    select {
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      font-size: 13px;
+    }
+    .status { font-size: 13px; color: var(--muted); margin-left: auto; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 14px;
+    }
+    @media (max-width: 900px) {
+      .grid { grid-template-columns: 1fr; }
+      .status { margin-left: 0; width: 100%; }
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .canvas-box {
+      width: 100%;
+      overflow: auto;
+      border: 1px dashed #cbd5e1;
+      border-radius: 10px;
+      background: #fafafa;
+      min-height: 260px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    .table-wrap { overflow: auto; max-height: 520px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 6px 8px;
+      text-align: left;
+      white-space: nowrap;
+    }
+    th { background: #f8fafc; position: sticky; top: 0; z-index: 1; }
+    td[contenteditable="true"] { background: #fffdf5; outline: none; }
+    td[contenteditable="true"]:focus { box-shadow: inset 0 0 0 2px var(--primary); }
+    .summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>YKK 發票明細 OCR 轉 Excel</h1>
+    <p class="sub">上傳發票圖片後拖曳紅框選取 LENGTH ～ US DOLLAR 區塊，辨識後可直接在表格修改並匯出 .xlsx。</p>
+
+    <div class="toolbar">
+      <label class="btn-label" for="fileInput">上傳圖片</label>
+      <input type="file" id="fileInput" accept="image/*" />
+      <button id="sampleBtn" class="ghost" type="button">載入範例圖片</button>
+      <select id="modeSelect" title="寫入模式">
+        <option value="overwrite">覆蓋結果</option>
+        <option value="append">加入批次</option>
+      </select>
+      <button id="ocrBtn" type="button" disabled>辨識框選區域</button>
+      <button id="addRowBtn" class="secondary" type="button">新增一列</button>
+      <button id="clearBtn" class="secondary" type="button">清空表格</button>
+      <button id="copyBtn" class="ghost" type="button" disabled>複製 TSV</button>
+      <button id="exportBtn" type="button" disabled>匯出 Excel (.xlsx)</button>
+      <span id="status" class="status">請上傳圖片或載入範例。</span>
+    </div>
+
+    <div class="grid">
+      <div class="panel">
+        <div class="canvas-box">
+          <canvas id="canvas"></canvas>
+        </div>
+        <div class="hint">操作提示：在圖片上按住拖曳即可框選；建議把 `LENGTH` 左側到 `US DOLLAR` 右側都包進紅框。</div>
+      </div>
+
+      <div class="panel">
+        <div class="table-wrap">
+          <table id="table">
+            <thead>
+              <tr>
+                <th>LENGTH</th>
+                <th>COLOR B-CLR</th>
+                <th>PCS</th>
+                <th>PER 100</th>
+                <th>US DOLLAR</th>
+                <th>刪除</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="summary">
+          <span>列數：<span id="rowCount">0</span></span>
+          <span>PCS 合計：<span id="sumPcs">0</span></span>
+          <span>US DOLLAR 合計：<span id="sumUsd">0.00</span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const COLS = ['LENGTH', 'COLOR B-CLR', 'PCS', 'PER 100', 'US DOLLAR'];
+    const fileInput = document.getElementById('fileInput');
+    const sampleBtn = document.getElementById('sampleBtn');
+    const modeSelect = document.getElementById('modeSelect');
+    const ocrBtn = document.getElementById('ocrBtn');
+    const addRowBtn = document.getElementById('addRowBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const copyBtn = document.getElementById('copyBtn');
+    const exportBtn = document.getElementById('exportBtn');
+    const statusEl = document.getElementById('status');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const tbody = document.querySelector('#table tbody');
+
+    let img = null;
+    let rect = null;
+    let dragging = false;
+    let startPt = null;
+    let rows = [];
+
+    function draw() {
+      if (!img) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0);
+      if (rect) {
+        ctx.save();
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = Math.max(2, canvas.width / 350);
+        ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.12)';
+        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+        ctx.restore();
+      }
+    }
+
+    function getPoint(e) {
+      const b = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {
+        x: ((clientX - b.left) / b.width) * canvas.width,
+        y: ((clientY - b.top) / b.height) * canvas.height
+      };
+    }
+
+    function startDrag(e) {
+      if (!img) return;
+      e.preventDefault();
+      dragging = true;
+      startPt = getPoint(e);
+    }
+
+    function moveDrag(e) {
+      if (!dragging || !startPt) return;
+      e.preventDefault();
+      const cur = getPoint(e);
+      rect = {
+        x: Math.max(0, Math.min(startPt.x, cur.x)),
+        y: Math.max(0, Math.min(startPt.y, cur.y)),
+        w: Math.abs(cur.x - startPt.x),
+        h: Math.abs(cur.y - startPt.y)
+      };
+      draw();
+    }
+
+    function endDrag() {
+      if (!dragging) return;
+      dragging = false;
+      if (rect && rect.w > 15 && rect.h > 15) ocrBtn.disabled = false;
+    }
+
+    canvas.addEventListener('mousedown', startDrag);
+    window.addEventListener('mousemove', moveDrag);
+    window.addEventListener('mouseup', endDrag);
+    canvas.addEventListener('touchstart', startDrag, { passive: false });
+    window.addEventListener('touchmove', moveDrag, { passive: false });
+    window.addEventListener('touchend', endDrag);
+
+    function loadImageFromSrc(src, presetRect) {
+      const nextImg = new Image();
+      nextImg.onload = () => {
+        img = nextImg;
+        canvas.width = nextImg.width;
+        canvas.height = nextImg.height;
+        rect = presetRect || null;
+        ocrBtn.disabled = !rect;
+        draw();
+        statusEl.textContent = '圖片已載入，可拖曳紅框後按「辨識框選區域」。';
+      };
+      nextImg.src = src;
+    }
+
+    fileInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => loadImageFromSrc(reader.result, null);
+      reader.readAsDataURL(file);
+    });
+
+    sampleBtn.addEventListener('click', () => {
+      const sample = document.createElement('canvas');
+      sample.width = 760;
+      sample.height = 420;
+      const sctx = sample.getContext('2d');
+      sctx.fillStyle = '#ffffff';
+      sctx.fillRect(0, 0, sample.width, sample.height);
+      sctx.fillStyle = '#111827';
+      sctx.font = 'bold 20px monospace';
+      sctx.fillText('YKK TAIWAN CO., LTD. - INVOICE IE00275886', 30, 45);
+      sctx.font = '18px monospace';
+      sctx.fillText('ITEM CODE : 8869187', 30, 80);
+      const lines = [
+        'LENGTH   COLOR B-CLR   PCS     PER 100   US DOLLAR',
+        '22.0CM   TJ317         38.00   29.454    11.19',
+        '22.0CM   TJ317         6.00    29.454    1.77',
+        '22.0CM   TRJ97         99.00   29.454    29.16',
+        '22.0CM   TRJ97         6.00    29.454    1.77',
+        '22.0CM   TVY14         99.00   29.454    29.16',
+        '22.0CM   TVY14         30.00   29.454    8.84'
+      ];
+      lines.forEach((line, idx) => sctx.fillText(line, 30, 140 + idx * 34));
+      loadImageFromSrc(sample.toDataURL('image/png'), { x: 20, y: 112, w: 620, h: 255 });
+    });
+
+    function parseLine(line) {
+      const clean = line.trim();
+      if (!clean) return null;
+      if (/LENGTH|COLOR|PCS|PER\s*100|US\s*DOLLAR|MTS/i.test(clean)) return null;
+      const lenMatch = clean.match(/(\d+(?:\.\d+)?\s*(?:CM|MTS))/i);
+      const colorMatch = clean.match(/\b[A-Z]{2,4}\d{2,4}\b/);
+      const nums = clean.match(/\d+(?:\.\d+)?/g) || [];
+      const filteredNums = lenMatch
+        ? nums.filter(n => !clean.slice(0, clean.toUpperCase().indexOf(lenMatch[1].toUpperCase()) + lenMatch[1].length).endsWith(n))
+        : nums;
+      if (!lenMatch && !colorMatch && filteredNums.length < 2) return null;
+      return {
+        LENGTH: lenMatch ? lenMatch[1].replace(/\s+/g, '').toUpperCase() : '',
+        'COLOR B-CLR': colorMatch ? colorMatch[0] : '',
+        PCS: filteredNums[0] ?? '',
+        'PER 100': filteredNums[1] ?? '',
+        'US DOLLAR': filteredNums[filteredNums.length - 1] ?? ''
+      };
+    }
+
+    function toNum(v) {
+      const n = parseFloat(String(v || '').replace(/[^0-9.-]/g, ''));
+      return Number.isFinite(n) ? n : 0;
+    }
+
+    function renderTable() {
+      tbody.innerHTML = rows.map((r, i) => `
+        <tr>
+          ${COLS.map(c => `<td contenteditable="true" data-i="${i}" data-c="${c}">${r[c] ?? ''}</td>`).join('')}
+          <td><button type="button" class="secondary" style="padding:4px 8px;font-size:12px;" data-del="${i}">刪</button></td>
+        </tr>
+      `).join('');
+
+      let sumPcs = 0;
+      let sumUsd = 0;
+      rows.forEach(r => {
+        sumPcs += toNum(r.PCS);
+        sumUsd += toNum(r['US DOLLAR']);
+      });
+
+      document.getElementById('rowCount').textContent = rows.length;
+      document.getElementById('sumPcs').textContent = sumPcs.toFixed(2);
+      document.getElementById('sumUsd').textContent = sumUsd.toFixed(2);
+
+      const hasRows = rows.length > 0;
+      copyBtn.disabled = !hasRows;
+      exportBtn.disabled = !hasRows;
+    }
+
+    tbody.addEventListener('input', (e) => {
+      const td = e.target.closest('td[contenteditable]');
+      if (!td) return;
+      const i = Number(td.dataset.i);
+      const c = td.dataset.c;
+      rows[i][c] = td.textContent.trim();
+      let sumPcs = 0;
+      let sumUsd = 0;
+      rows.forEach(r => {
+        sumPcs += toNum(r.PCS);
+        sumUsd += toNum(r['US DOLLAR']);
+      });
+      document.getElementById('sumPcs').textContent = sumPcs.toFixed(2);
+      document.getElementById('sumUsd').textContent = sumUsd.toFixed(2);
+    });
+
+    tbody.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-del]');
+      if (!btn) return;
+      rows.splice(Number(btn.dataset.del), 1);
+      renderTable();
+    });
+
+    ocrBtn.addEventListener('click', async () => {
+      if (!img || !rect) return;
+      ocrBtn.disabled = true;
+      statusEl.textContent = 'OCR 辨識中，請稍候...';
+
+      const scale = Math.max(1, 1200 / Math.max(rect.w, 1));
+      const crop = document.createElement('canvas');
+      crop.width = Math.round(rect.w * scale);
+      crop.height = Math.round(rect.h * scale);
+      const cctx = crop.getContext('2d');
+      cctx.fillStyle = '#ffffff';
+      cctx.fillRect(0, 0, crop.width, crop.height);
+      cctx.drawImage(img, rect.x, rect.y, rect.w, rect.h, 0, 0, crop.width, crop.height);
+
+      try {
+        const { data } = await Tesseract.recognize(crop, 'eng');
+        const parsed = data.text.split('\n').map(parseLine).filter(Boolean);
+        rows = modeSelect.value === 'append' ? rows.concat(parsed) : parsed;
+        renderTable();
+        statusEl.textContent = `辨識完成，本次擷取 ${parsed.length} 列（目前共 ${rows.length} 列）。`;
+      } catch (err) {
+        statusEl.textContent = '辨識失敗：' + (err?.message || err);
+      } finally {
+        ocrBtn.disabled = false;
+      }
+    });
+
+    addRowBtn.addEventListener('click', () => {
+      rows.push({ LENGTH: '', 'COLOR B-CLR': '', PCS: '', 'PER 100': '', 'US DOLLAR': '' });
+      renderTable();
+    });
+
+    clearBtn.addEventListener('click', () => {
+      rows = [];
+      renderTable();
+      statusEl.textContent = '已清空表格。';
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      const lines = [
+        COLS.join('\t'),
+        ...rows.map(r => COLS.map(c => r[c] ?? '').join('\t'))
+      ];
+      await navigator.clipboard.writeText(lines.join('\n'));
+      statusEl.textContent = '已複製為 TSV，可直接貼到 Excel。';
+    });
+
+    exportBtn.addEventListener('click', () => {
+      const sheetRows = rows.map(r => ({
+        LENGTH: r.LENGTH,
+        'COLOR B-CLR': r['COLOR B-CLR'],
+        PCS: r.PCS === '' ? '' : toNum(r.PCS),
+        'PER 100': r['PER 100'] === '' ? '' : toNum(r['PER 100']),
+        'US DOLLAR': r['US DOLLAR'] === '' ? '' : toNum(r['US DOLLAR'])
+      }));
+      const ws = XLSX.utils.json_to_sheet(sheetRows, { header: COLS });
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'YKK_明細');
+      XLSX.writeFile(wb, 'YKK_明細.xlsx');
+    });
+
+    renderTable();
+  </script>
+</body>
+</html>
